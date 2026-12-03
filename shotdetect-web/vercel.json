@@ -1,0 +1,14 @@
+{
+  "rewrites": [
+    { "source": "/api/ingest-alert", "destination": "/api/ingest?type=alert" },
+    { "source": "/api/ingest-telemetry", "destination": "/api/ingest?type=telemetry" },
+    { "source": "/api/ingest-node-status", "destination": "/api/ingest?type=status" },
+    { "source": "/api/ingest-config-ack", "destination": "/api/ingest?type=configack" },
+    { "source": "/api/get-pending-configs", "destination": "/api/config?type=pending" }
+  ],
+  "headers": [{ "source": "/(.*)", "headers": [
+    { "key": "X-Content-Type-Options", "value": "nosniff" },
+    { "key": "X-Frame-Options", "value": "DENY" },
+    { "key": "Referrer-Policy", "value": "no-referrer" }
+  ] }]
+}

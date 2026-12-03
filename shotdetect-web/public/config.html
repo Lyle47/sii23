@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Configuration | SageIntel ShotDetect</title>
+<style>
+:root{--bg:#0a0f16;--card:#111a25;--line:#223144;--tx:#eaf0f7;--mut:#8fa0b5;--ok:#34d17a;--warn:#ffb020;--al:#ff4d4d;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line)}h1{font-size:19px;margin:0;flex:1}
+main{padding:20px;max-width:760px;margin:auto}h2{font-size:17px;margin:24px 0 10px}.mut{color:var(--mut);font-size:13px}
+button,select,input{font:inherit;color:var(--tx);background:#16222f;border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}button.pri{background:#1d6fe0;border-color:#1d6fe0;font-weight:700}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #6aa9ff;outline-offset:2px}a{color:#7db6ff}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:14px}
+.f{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:14px 0}.f label{grid-column:1/3;font-weight:600}.f input[type=range]{width:100%}.f input[type=number]{width:90px}
+.callout{padding:10px 12px;border-radius:8px;margin-top:10px}.callout.w{background:#3a2a05;color:#ffd9a0}.callout.e{background:#3d1212;color:#ffb3b3}.callout.o{background:#0f3321;color:#a8f0c8}
+.s-ok{color:var(--ok)}.s-bad{color:var(--al)}.s-wait{color:var(--warn)}
+table{width:100%;border-collapse:collapse}td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+dialog{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:12px;max-width:480px;width:92%}dialog::backdrop{background:#000b}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>Zone and threshold configuration</h1><a href="/index.html">Back to dashboard</a></header>
+<main>
+  <div id="gate" class="callout e" hidden>Only admins can change configuration. <a href="/index.html">Go to the dashboard</a> to sign in with the admin password.</div>
+  <div id="top">
+    <div class="row"><select id="z" aria-label="Zone"></select>
+      <input id="nz" placeholder="new-zone-id" aria-label="New zone id"><button id="addz">Add zone</button></div>
+    <div id="msg" role="status"></div>
+  </div>
+  <div id="form"></div><div id="apply"></div>
+</main>
+<dialog id="dlg"><form method="dialog" id="df"></form></dialog>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DEF={enabled:true,alertThreshold:.85,warningThreshold:.65,cooldownSec:5,minNodesToConfirm:1,telemetryIntervalSec:60};
+const FIELDS=[['alertThreshold','Alert threshold: a detection at or above this confidence raises an alert',.5,.99,.01],['warningThreshold','Warning threshold: must stay below the alert threshold',.3,.95,.01],['cooldownSec','Cooldown per node (seconds)',1,60,1],['minNodesToConfirm','Nodes needed to confirm an alert',1,20,1],['telemetryIntervalSec','Telemetry interval (seconds)',10,300,1]];
+let S=null,Z='',D=null,fast=0;
+const pick=c=>Object.fromEntries(Object.keys(DEF).map(k=>[k,c[k]]));
+const cur=()=>S.zones.find(z=>z.id===Z);
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',credentials:'same-origin',headers:{'content-type':'application/json'},body:body&&JSON.stringify(body)});
+  if(r.status===401){location='/index.html';throw new Error('login')}
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Error '+r.status));return j;
+}
+const note=(t,k)=>$('#msg').innerHTML=t?`<div class="callout ${k}">${esc(t)}</div>`:'';
+async function load(){
+  try{S=await api('/api/state')}catch(e){if(e.message!=='login')note("Couldn't load zones: "+e.message+' (retrying)','e');return setTimeout(load,15000)}
+  if(S.role!=='admin'){$('#gate').hidden=false;$('#top').hidden=true;return}
+  const first=!Z;if(!Z||!cur())Z=S.zones[0]?.id||'';
+  $('#z').innerHTML=S.zones.map(z=>`<option ${z.id===Z?'selected':''}>${esc(z.id)}</option>`).join('');
+  if(!S.zones.length){$('#form').innerHTML='<div class="panel">No zones yet. Add one above, or wait for a node to report in.</div>';$('#apply').innerHTML='';return}
+  if(first||!D)D=pick(cur().cfg);
+  renderForm();renderApply();setTimeout(load,fast-->0?5000:15000);
+}
+function check(d){
+  const e=[],z=cur(),n=(v,a,b,i)=>typeof v==='number'&&!isNaN(v)&&v>=a&&v<=b&&(!i||Number.isInteger(v));
+  if(!n(d.alertThreshold,.5,.99))e.push('Alert threshold must be 0.50 to 0.99.');
+  if(!n(d.warningThreshold,.3,.95)||d.warningThreshold>=d.alertThreshold)e.push('Warning threshold must be 0.30 to 0.95 and below the alert threshold.');
+  if(!n(d.cooldownSec,1,60,1))e.push('Cooldown must be a whole number from 1 to 60.');
+  if(!n(d.minNodesToConfirm,1,20,1))e.push('Nodes to confirm must be a whole number from 1 to 20.');
+  else if(z.nodes.length&&d.minNodesToConfirm>z.nodes.length)e.push(`Nodes to confirm can't exceed the ${z.nodes.length} node(s) in this zone, or no alert could ever fire.`);
+  if(!n(d.telemetryIntervalSec,10,300,1))e.push('Telemetry interval must be a whole number from 10 to 300.');
+  return e;
+}
+const changed=()=>Object.keys(DEF).filter(k=>D[k]!==cur().cfg[k]);
+function renderForm(){
+  const e=check(D),ch=changed();
+  $('#form').innerHTML=`<div class="panel"><b>${esc(Z)}</b> <span class="mut">live config version ${cur().cfg.version||'(defaults)'}</span>
+  <div class="f"><label><input type="checkbox" data-k="enabled" ${D.enabled?'checked':''}> Zone enabled (when off, this zone raises no alerts)</label></div>
+  ${FIELDS.map(([k,l,a,b,s])=>`<div class="f"><label for="r-${k}">${l}</label><input id="r-${k}" type="range" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${D[k]}"><input type="number" aria-label="${k}" data-k="${k}" min="${a}" max="${b}" step="${s}" value="${D[k]}"></div>`).join('')}
+  ${D.alertThreshold<.7&&D.alertThreshold>=.5?'<div class="callout w">An alert threshold below 0.70 will likely cause many false alarms.</div>':''}
+  ${D.alertThreshold>.95?'<div class="callout w">An alert threshold above 0.95 may miss real events.</div>':''}
+  ${e.map(x=>`<div class="callout e">${esc(x)}</div>`).join('')}
+  <div class="row" style="margin-top:14px"><button class="pri" id="rev" ${e.length||!ch.length?'disabled':''}>Review changes</button><button id="rst">Reset to safe defaults</button><button id="dsc" ${ch.length?'':'disabled'}>Discard edits</button></div></div>`;
+}
+function renderApply(){
+  const z=cur(),st={default:['Using defaults, nothing saved yet.',''],applied:['Applied: every node has confirmed.','o'],pending:['Saved, awaiting node confirmation.','w'],partial:['Partly applied: some nodes have not confirmed yet.','w'],failed:['Failed: at least one node rejected this config.','e']}[z.apply];
+  $('#apply').innerHTML=`<div class="panel"><b>Apply status</b><div class="callout ${st[1]}">${st[0]} ${z.cfg.version?`Version ${z.cfg.version}, ${z.synced} of ${z.nodes.length} nodes confirmed.`:''}</div>
+  ${z.nodes.length?`<table><thead><tr><th>Node</th><th>Config</th></tr></thead><tbody>${z.nodes.map(n=>`<tr><td>${esc(n.id)}</td><td class="${n.apply==='acked'?'s-ok':n.apply==='rejected'?'s-bad':'s-wait'}">${n.apply==='acked'?'✔ Confirmed':n.apply==='rejected'?'✖ Rejected: '+esc(n.reason):'… Waiting'}</td></tr>`).join('')}</tbody></table>`:'<div class="mut">No nodes in this zone yet.</div>'}
+  ${['pending','partial','failed'].includes(z.apply)?'<div class="row" style="margin-top:10px"><button id="retry">Retry apply</button></div>':''}</div>`;
+}
+document.addEventListener('input',e=>{
+  const k=e.target.dataset?.k;if(!k||!D)return;
+  D[k]=e.target.type==='checkbox'?e.target.checked:e.target.valueAsNumber;
+  if(e.target.type==='checkbox'&&!D.enabled)return renderForm();
+  if(e.target.type==='checkbox')return renderForm();
+  document.querySelectorAll(`[data-k="${k}"]`).forEach(x=>{if(x!==e.target)x.value=D[k]});
+  const er=check(D),ch=changed();$('#rev').disabled=er.length||!ch.length;$('#dsc').disabled=!ch.length;
+});
+document.addEventListener('change',e=>{if(e.target.dataset?.k&&e.target.type!=='checkbox')renderForm()});
+$('#z').onchange=e=>{Z=e.target.value;D=pick(cur().cfg);note('');renderForm();renderApply()};
+$('#addz').onclick=async()=>{const id=$('#nz').value.trim();
+  try{await api('/api/config',{zone_id:id,config:DEF});Z=id;D=null;$('#nz').value='';note(`Zone ${id} added with safe defaults.`,'o');fast=6;load()}catch(e){note(e.message,'e')}};
+document.addEventListener('click',async e=>{
+  const id=e.target.id;
+  if(id==='rst'){D={...DEF};if(cur().nodes.length&&D.minNodesToConfirm>cur().nodes.length)D.minNodesToConfirm=1;renderForm()}
+  if(id==='dsc'){D=pick(cur().cfg);renderForm()}
+  if(id==='retry'){try{await api('/api/config',{zone_id:Z,retry:true});note('Retry sent. Nodes will be re-sent this config.','o');fast=6}catch(x){note(x.message,'e')}}
+  if(id==='rev'){
+    const ch=changed(),o=cur().cfg,risky=ch.includes('enabled')&&!D.enabled||Math.abs(D.alertThreshold-o.alertThreshold)>.1;
+    $('#df').innerHTML=`<h3 style="margin-top:0">Review changes to ${esc(Z)}</h3><table><thead><tr><th>Setting</th><th>Now</th><th>New</th></tr></thead><tbody>${ch.map(k=>`<tr><td>${k}</td><td>${o[k]}</td><td><b>${D[k]}</b></td></tr>`).join('')}</tbody></table>
+    ${!D.enabled?'<div class="callout w">This zone will stop raising alerts.</div>':''}
+    ${risky?`<p>This is a big change. Type the zone name <b>${esc(Z)}</b> to confirm:</p><input id="tc" autocomplete="off" aria-label="Type zone name">`:''}
+    <p class="mut">Nodes will confirm the new config separately. It is not applied until they do.</p>
+    <div class="row"><button class="pri" id="go" value="x" ${risky?'disabled':''}>Save and send to nodes</button><button value="cancel">Cancel</button></div>`;
+    $('#dlg').showModal();
+    if(risky)$('#tc').oninput=ev=>$('#go').disabled=ev.target.value.trim()!==Z;
+    $('#go').onclick=async ev=>{ev.preventDefault();
+      try{const r=await api('/api/config',{zone_id:Z,config:D});$('#dlg').close();note(`Saved as version ${r.version}. Awaiting node confirmation.`,'w');D=null;fast=12;load()}
+      catch(x){$('#dlg').close();note(x.message,'e')}};
+  }
+});
+load();
+</script>
+</body>
+</html>

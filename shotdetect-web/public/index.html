@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SageIntel ShotDetect</title>
+<style>
+:root{--bg:#0a0f16;--card:#111a25;--line:#223144;--tx:#eaf0f7;--mut:#8fa0b5;--ok:#34d17a;--warn:#ffb020;--al:#ff4d4d;--off:#8b95a3;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,"Segoe UI",sans-serif;background:var(--bg);color:var(--tx)}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:19px;margin:0;flex:1;min-width:180px}h2{font-size:17px;margin:28px 0 10px}h3{margin:6px 0 4px;font-size:17px}
+main{padding:20px;max-width:1400px;margin:auto}.mut{color:var(--mut);font-size:13px}
+button,select,input{font:inherit;color:var(--tx);background:#16222f;border:1px solid var(--line);border-radius:8px;padding:6px 12px}
+button{cursor:pointer}button:hover{border-color:var(--mut)}button:focus-visible,select:focus-visible,input:focus-visible,.card:focus-visible{outline:2px solid #6aa9ff;outline-offset:2px}
+a{color:#7db6ff}.chips{display:flex;gap:8px;flex-wrap:wrap}.chip{padding:3px 10px;border-radius:99px;border:1px solid var(--line);font-weight:700}
+.s-normal{color:var(--ok)}.s-warning{color:var(--warn)}.s-alert{color:var(--al)}.s-offline{color:var(--off)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.card{background:var(--card);border:2px solid var(--line);border-radius:12px;padding:14px;cursor:pointer}
+.card.normal{border-color:#17603a}.card.warning{border-color:var(--warn)}.card.alert{border-color:var(--al);animation:p 1.2s infinite}.card.offline{border-color:var(--off)}
+@keyframes p{50%{box-shadow:0 0 0 6px #ff4d4d44}}@media(prefers-reduced-motion:reduce){.card.alert{animation:none}}
+.badge{font-size:22px;font-weight:800;display:flex;gap:8px;align-items:center}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:600;font-size:13px}
+.wrap{overflow-x:auto}.cb{display:inline-block;width:80px;height:8px;background:#223144;border-radius:4px;margin-right:8px;vertical-align:middle}.cb i{display:block;height:100%;background:var(--al);border-radius:4px}
+tr.acknowledged,tr.cleared{opacity:.6}.msg{padding:22px;border:1px dashed var(--line);border-radius:12px;color:var(--mut)}.msg.err{border-color:var(--al);color:#ffb3b3}
+.sk{background:linear-gradient(90deg,#111a25,#1a2735,#111a25);min-height:110px;border-radius:12px}
+#banner{background:#4a2a00;color:#ffd9a0;padding:10px 20px;border-bottom:1px solid var(--warn)}
+#login{position:fixed;inset:0;background:#000c;display:grid;place-items:center}#login form{background:var(--card);padding:24px;border-radius:12px;border:1px solid var(--line);display:grid;gap:10px;min-width:280px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header>
+  <h1>SageIntel ShotDetect</h1>
+  <div class="chips" id="chips"></div>
+  <span class="mut" id="upd"></span>
+  <button id="rf">Refresh now</button>
+  <a id="cfgl" href="/config.html" hidden>Configuration</a>
+  <button id="lo" hidden>Log out</button>
+</header>
+<div id="banner" role="alert" hidden></div>
+<main>
+  <section id="zones" class="grid" aria-live="polite" aria-label="Zones"></section>
+  <h2>Alerts</h2>
+  <div class="bar">
+    <select id="fz" aria-label="Zone"></select>
+    <select id="fs" aria-label="State"><option value="new">Unacknowledged</option><option value="">All states</option><option value="acknowledged">Acknowledged</option><option value="cleared">Cleared</option></select>
+    <input id="fq" placeholder="Search node id" aria-label="Search node id">
+    <label class="mut">Min confidence <input id="fc" type="range" min="0" max="100" value="0"> <span id="fcv">0%</span></label>
+    <button id="fx">Clear filters</button>
+    <button id="ackall" hidden>Acknowledge all shown</button>
+  </div>
+  <div class="wrap" id="alerts"></div>
+  <h2>Node health</h2>
+  <div class="wrap" id="nodes"></div>
+</main>
+<div id="login" hidden><form id="lf"><b>Sign in</b><input id="pw" type="password" placeholder="Password" autocomplete="current-password" required><button>Sign in</button><div id="le" class="mut" role="alert"></div></form></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ST={normal:['✔','Normal'],warning:['⚠','Warning'],alert:['⛔','ALERT'],offline:['⏻','Offline']};
+let S=null,err=null,last=0,F={zone:'',state:'new',q:'',conf:0};
+const ago=t=>{const s=Math.max(0,Math.round((Date.now()-t)/1000));return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago'};
+async function api(path,body){
+  const r=await fetch(path,{method:body?'POST':'GET',credentials:'same-origin',headers:{'content-type':'application/json'},body:body&&JSON.stringify(body)});
+  if(r.status===401){$('#login').hidden=false;throw new Error('login')}
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Error '+r.status));return j;
+}
+async function load(){
+  try{S=await api('/api/state');last=Date.now();err=null;$('#login').hidden=true}
+  catch(e){if(e.message==='login')return;err=e.message}
+  render();
+}
+const canAck=()=>S&&(S.role==='operator'||S.role==='admin');
+const shown=()=>S.alerts.filter(a=>(!F.zone||a.zone_id===F.zone)&&(!F.state||a.state===F.state)&&a.confidence*100>=F.conf&&(!F.q||a.node_id.toLowerCase().includes(F.q))).slice(0,150);
+
+function top(){
+  const c={alert:0,warning:0,offline:0,normal:0};S?.zones.forEach(z=>c[z.status]++);
+  $('#chips').innerHTML=Object.keys(c).map(k=>`<span class="chip s-${k}">${ST[k][0]} ${c[k]} ${ST[k][1]}</span>`).join('');
+  $('#upd').textContent=last?'Updated '+ago(last):'';
+  const stale=last&&Date.now()-last>120000,b=$('#banner');
+  b.hidden=!(err||stale);
+  b.textContent=err?`Connection problem: ${err}. ${last?'Showing data from '+ago(last)+'.':''}`:'Data is stale: no update for over 2 minutes.';
+  $('#cfgl').hidden=S?.role!=='admin';$('#lo').hidden=!S;
+}
+function zones(){
+  const el=$('#zones');
+  if(!S)return el.innerHTML=err?`<div class="msg err">Couldn't load data: ${esc(err)} <button onclick="load()">Retry</button></div>`:'<div class="sk"></div>'.repeat(4);
+  if(!S.zones.length)return el.innerHTML='<div class="msg">No zones yet. A zone appears when its first node reports in, or an admin can add one under Configuration.</div>';
+  const o={alert:0,warning:1,offline:2,normal:3};
+  el.innerHTML=[...S.zones].sort((a,b)=>o[a.status]-o[b.status]||a.id.localeCompare(b.id)).map(z=>{
+    const on=z.nodes.filter(n=>n.status==='online').length,bat=z.nodes.map(n=>n.battery).filter(v=>v!=null),un=S.alerts.filter(a=>a.zone_id===z.id&&a.state==='new').length;
+    return `<div class="card ${z.status}" tabindex="0" role="button" data-z="${esc(z.id)}" aria-label="Filter alerts to ${esc(z.id)}">
+      <div class="badge s-${z.status}"><span aria-hidden="true">${ST[z.status][0]}</span>${ST[z.status][1]}</div>
+      <h3>${esc(z.id)}</h3>
+      <div class="mut">Nodes online ${on} of ${z.nodes.length}. Lowest battery ${bat.length?Math.min(...bat)+'%':'N/A'}.</div>
+      <div class="mut">Unacknowledged: <b>${un}</b>. Last event: ${z.lastEvent?ago(z.lastEvent):'none'}.</div>
+      ${z.cfg.enabled?'':'<div class="mut">Zone is disabled.</div>'}
+      ${canAck()&&un?`<button data-ackzone="${esc(z.id)}">Acknowledge all in zone</button>`:''}</div>`}).join('');
+  const sel=$('#fz'),v=F.zone;
+  sel.innerHTML='<option value="">All zones</option>'+S.zones.map(z=>`<option ${z.id===v?'selected':''}>${esc(z.id)}</option>`).join('');
+}
+function alerts(){
+  const el=$('#alerts');
+  if(!S)return el.innerHTML=err?'':'<div class="sk"></div>';
+  const L=shown();$('#ackall').hidden=!(canAck()&&L.some(a=>a.state==='new'));
+  if(!L.length)return el.innerHTML=`<div class="msg">${S.alerts.length?'No alerts match these filters.':'No alerts yet. When a node detects a shot it will appear here.'}</div>`;
+  el.innerHTML=`<table><thead><tr><th>Time</th><th>Zone</th><th>Node</th><th>Confidence</th><th>State</th><th></th></tr></thead><tbody>${L.map(a=>{const p=Math.round(a.confidence*100);return `<tr class="${a.state}">
+    <td title="${esc(new Date(a.received_at).toLocaleString())}">${new Date(a.received_at).toLocaleTimeString()}<div class="mut">${ago(a.received_at)}</div></td>
+    <td>${esc(a.zone_id)}</td><td>${esc(a.node_id)}</td>
+    <td><span class="cb"><i style="width:${p}%"></i></span>${p}%</td><td>${a.state}</td>
+    <td>${canAck()?(a.state==='new'?`<button data-a="acknowledged" data-i="${esc(a.id)}">Acknowledge</button> `:'')+(a.state!=='cleared'?`<button data-a="cleared" data-i="${esc(a.id)}">Clear</button>`:''):''}</td></tr>`}).join('')}</tbody></table>`;
+}
+function nodes(){
+  const el=$('#nodes');if(!S)return el.innerHTML='';
+  const rows=S.zones.flatMap(z=>z.nodes.map(n=>({z,n})));
+  if(!rows.length)return el.innerHTML='<div class="msg">No nodes have reported yet.</div>';
+  el.innerHTML=`<table><thead><tr><th>Node</th><th>Zone</th><th>Status</th><th>Battery</th><th>Signal</th><th>Last seen</th><th>Config</th></tr></thead><tbody>${rows.map(({z,n})=>`<tr>
+    <td>${esc(n.id)}</td><td>${esc(z.id)}</td><td class="s-${n.status==='online'?'normal':'offline'}">${n.status==='online'?'✔ Online':'⏻ Offline'}</td>
+    <td class="${n.battery!=null&&n.battery<20?'s-warning':''}">${n.battery!=null?n.battery+'%':'N/A'}</td><td>${n.rssi!=null?n.rssi+' dBm':'N/A'}</td>
+    <td>${n.last_seen?ago(n.last_seen):'never'}</td>
+    <td class="${z.cfg.version&&n.cfg_version!==z.cfg.version?'s-warning':''}">v${n.cfg_version??'?'} of v${z.cfg.version}${z.cfg.version&&n.cfg_version!==z.cfg.version?' ⚠ out of date':''}</td></tr>`).join('')}</tbody></table>`;
+}
+function render(){top();zones();alerts();nodes()}
+async function act(ids,state){
+  if(!ids.length)return;
+  try{await api('/api/ack',{ids:ids.slice(0,200),state});await load()}catch(e){if(e.message!=='login')alert('Could not update: '+e.message)}
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-a]');if(b)return act([b.dataset.i],b.dataset.a);
+  const z=e.target.closest('button[data-ackzone]');
+  if(z){const ids=S.alerts.filter(a=>a.zone_id===z.dataset.ackzone&&a.state==='new').map(a=>a.id);if(confirm(`Acknowledge ${ids.length} alert(s) in ${z.dataset.ackzone}?`))act(ids,'acknowledged');return}
+  const c=e.target.closest('.card');if(c){F.zone=F.zone===c.dataset.z?'':c.dataset.z;zones();alerts()}
+});
+document.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches('.card')){e.preventDefault();e.target.click()}});
+$('#ackall').onclick=()=>{const ids=shown().filter(a=>a.state==='new').map(a=>a.id);if(confirm(`Acknowledge ${ids.length} shown alert(s)?`))act(ids,'acknowledged')};
+$('#fz').onchange=e=>{F.zone=e.target.value;alerts()};$('#fs').onchange=e=>{F.state=e.target.value;alerts()};
+$('#fq').oninput=e=>{F.q=e.target.value.trim().toLowerCase();alerts()};
+$('#fc').oninput=e=>{F.conf=+e.target.value;$('#fcv').textContent=F.conf+'%';alerts()};
+$('#fx').onclick=()=>{F={zone:'',state:'new',q:'',conf:0};$('#fs').value='new';$('#fq').value='';$('#fc').value=0;$('#fcv').textContent='0%';zones();alerts()};
+$('#rf').onclick=load;
+$('#lo').onclick=async()=>{await api('/api/login',{logout:true}).catch(()=>{});S=null;last=0;render();$('#login').hidden=false};
+$('#lf').onsubmit=async e=>{e.preventDefault();$('#le').textContent='';
+  try{await api('/api/login',{password:$('#pw').value});$('#pw').value='';await load()}catch(x){$('#le').textContent=x.message}};
+load();setInterval(load,15000);setInterval(top,5000);
+</script>
+</body>
+</html>
